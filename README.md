@@ -2,7 +2,7 @@
 
 MUHG is a small WebXR horror prototype playable in Meta Quest Browser. It builds its environments and characters procedurally and uses Three.js from jsDelivr.
 
-The lobby computer includes shared-code rooms, player color selection, and a 100-item cosmetic shop. Each cosmetic costs 100 Coffee Mugs. Room connections use PeerJS for signaling and peer-to-peer data; both players need an internet connection.
+The roster has ten distinct procedural monster looks plus the unlockable Angel Mug. The lobby computer includes shared-code rooms, player color selection, and a 100-item cosmetic shop. Each cosmetic costs 100 Coffee Mugs. Room connections use PeerJS for signaling and peer-to-peer data; both players need an internet connection.
 
 ## Play on Meta Quest
 

@@ -74,6 +74,7 @@ let roomPeer;
 let roomIsHost = false;
 let roomConnections = new Map();
 let remotePlayers = new Map();
+let localAvatar;
 let lastRoomSend = 0;
 let ownedCosmetics = new Set(JSON.parse(localStorage.getItem("muhg-cosmetics") || "[]"));
 let computerPosition = new THREE.Vector3(-1.7, 0, -2.4);
@@ -211,6 +212,126 @@ function makeMug(parent, position, color = 0xe7dfca, monster = false, size = 1) 
   return mug;
 }
 
+function makeMonsterVisual(name, color, size = 1) {
+  const type = monsterOptions.find(([monsterName]) => name.includes(monsterName))?.[0] || name;
+  const visual = new THREE.Group();
+  visual.scale.setScalar(size);
+  const dark = material(0x211c1a, .55);
+  const glow = material(0x54f6dc, .25, .2);
+  glow.emissive.setHex(0x1ac7ad);
+  const add = (geometry, partMaterial, position, rotation = [0, 0, 0]) => {
+    const part = new THREE.Mesh(geometry, partMaterial);
+    part.position.set(...position);
+    part.rotation.set(...rotation);
+    visual.add(part);
+    return part;
+  };
+  const addHorn = (x, y, z, tint = 0x3a2424) => {
+    const horn = add(new THREE.ConeGeometry(.12, .48, 7), material(tint, .45), [x, y, z]);
+    horn.rotation.z = x < 0 ? .35 : -.35;
+  };
+
+  if (type === "Screaming Cat") {
+    const fur = material(color || 0x777064, .75);
+    visual.userData.primaryMaterial = fur;
+    const body = add(new THREE.SphereGeometry(.62, 18, 14), fur, [0, .52, 0]);
+    body.scale.set(1.35, .72, 1.5);
+    for (const side of [-1, 1]) {
+      const ear = add(new THREE.ConeGeometry(.18, .52, 5), fur, [side * .34, 1.12, -.46]);
+      ear.rotation.z = side * -.2;
+      add(new THREE.SphereGeometry(.1, 10, 8), material(0xff463d, .25), [side * .2, .8, -.53]);
+      add(new THREE.SphereGeometry(.035, 8, 6), dark, [side * .2, .8, -.62]);
+      const whisker = add(new THREE.CylinderGeometry(.012, .012, .48, 5), material(0xe4ddca), [side * .37, .48, -.6]);
+      whisker.rotation.z = side * .25;
+    }
+    const tailCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, .42, .65), new THREE.Vector3(.2, .75, .9),
+      new THREE.Vector3(.45, .95, .7), new THREE.Vector3(.58, .77, .52)
+    ]);
+    add(new THREE.TubeGeometry(tailCurve, 18, .055, 7, false), fur, [0, 0, 0]);
+    const mouth = add(new THREE.SphereGeometry(.12, 12, 8), dark, [0, .48, -.61]);
+    mouth.scale.set(.65, 1.4, .35);
+  } else {
+    const mug = makeMug(visual, [0, 0, 0], color, true, 1);
+    visual.userData.primaryMaterial = mug.userData.ceramic;
+
+    if (type === "Rust Mug") {
+      const rust = material(0x6a2b18, .9);
+      for (const [x, y, z, size] of [[-.28, .82, -.25, .11], [.22, .58, -.35, .08], [.1, .34, .3, .12], [-.3, .48, .18, .07]]) {
+        const stain = add(new THREE.SphereGeometry(size, 8, 6), rust, [x, y, z]);
+        stain.scale.set(1.4, .65, .35);
+      }
+      addHorn(-.2, 1.1, 0, 0x68402d);
+      addHorn(.2, 1.1, 0, 0x68402d);
+    } else if (type === "Neon Mug") {
+      const ring = add(new THREE.TorusGeometry(.51, .035, 8, 24), glow, [0, .55, 0]);
+      ring.rotation.x = Math.PI / 2;
+      add(new THREE.SphereGeometry(.08, 10, 8), glow, [0, 1.12, 0]);
+      add(new THREE.CylinderGeometry(.025, .025, .22, 6), glow, [0, 1.02, 0]);
+    } else if (type === "Mold Mug") {
+      const mold = material(0x57752f, .85);
+      for (const [x, y, z] of [[-.3, .82, -.22], [.26, .72, -.3], [.2, .38, .28], [-.24, .5, .28], [0, .9, .12]]) {
+        const spot = add(new THREE.SphereGeometry(.12, 8, 6), mold, [x, y, z]);
+        spot.scale.set(1.2, .7, .35);
+      }
+      add(new THREE.SphereGeometry(.19, 10, 8), material(0x8eaa43), [0, 1.05, 0]);
+      add(new THREE.CylinderGeometry(.035, .06, .25, 7), mold, [0, .92, 0]);
+    } else if (type === "Espresso Demon") {
+      addHorn(-.26, 1.13, -.1, 0x4d1118);
+      addHorn(.26, 1.13, -.1, 0x4d1118);
+      const wingMaterial = material(0x561b25, .65);
+      for (const side of [-1, 1]) {
+        const wing = add(new THREE.ConeGeometry(.33, .85, 4), wingMaterial, [side * .72, .6, .05]);
+        wing.rotation.z = side * Math.PI / 2.8;
+      }
+      add(new THREE.TorusGeometry(.5, .025, 6, 18), material(0xff5541, .35), [0, .52, .04], [Math.PI / 2, 0, 0]);
+    } else if (type === "Jelly Cup") {
+      const jelly = new THREE.MeshPhysicalMaterial({ color: color || 0xc653cf, roughness: .18, transmission: .35, transparent: true, opacity: .76 });
+      add(new THREE.CylinderGeometry(.42, .37, .88, 20, 1, true), jelly, [0, .56, 0]);
+      const wobble = add(new THREE.SphereGeometry(.33, 14, 10), material(0xe98af2, .25), [0, 1.02, 0]);
+      wobble.scale.y = .42;
+      for (const x of [-.24, 0, .24]) add(new THREE.SphereGeometry(.075, 8, 6), material(0xf7cbff, .2), [x, .88, -.2]);
+    } else if (type === "Starry Thermos") {
+      const steel = material(0x9caab3, .25, .7);
+      add(new THREE.CylinderGeometry(.32, .36, 1.15, 20), steel, [0, .6, 0]);
+      add(new THREE.CylinderGeometry(.29, .3, .18, 16), material(0x343d43, .28, .55), [0, 1.27, 0]);
+      for (const [x, y, z] of [[-.25, .88, -.31], [.22, .55, -.34], [.08, 1.03, .31], [-.2, .35, .25]]) {
+        const star = add(new THREE.OctahedronGeometry(.095, 0), material(0xffdf75, .25, .2), [x, y, z]);
+        star.rotation.set(.3, .3, .3);
+      }
+    } else if (type === "Void Mug") {
+      const voidShell = new THREE.Mesh(new THREE.SphereGeometry(.49, 18, 14), new THREE.MeshBasicMaterial({ color: 0x08070d }));
+      voidShell.position.set(0, .55, .02);
+      voidShell.scale.set(1, .9, .72);
+      visual.add(voidShell);
+      add(new THREE.TorusGeometry(.63, .035, 8, 24), material(0x6849a7, .2, .25), [0, .58, 0], [Math.PI / 2.5, 0, 0]);
+      add(new THREE.SphereGeometry(.15, 12, 8), glow, [0, .68, -.41]);
+    } else if (type === "Cappuccino King") {
+      const crown = material(0xffcf4d, .3, .3);
+      add(new THREE.CylinderGeometry(.26, .36, .2, 8), crown, [0, 1.1, 0]);
+      for (let i = 0; i < 5; i++) {
+        const spike = add(new THREE.ConeGeometry(.07, .28, 5), crown, [((i - 2) * .14), 1.32, 0]);
+        spike.rotation.z = (i - 2) * -.16;
+      }
+      const cape = add(new THREE.ConeGeometry(.52, .86, 8), material(0x7d2633, .6), [0, .45, .45]);
+      cape.rotation.x = Math.PI;
+    } else if (type === "Angel Mug") {
+      const feather = material(0xfff1c8, .38);
+      for (const side of [-1, 1]) {
+        for (let i = 0; i < 4; i++) {
+          const wing = add(new THREE.ConeGeometry(.11, .65 - i * .06, 5), feather, [side * (.5 + i * .12), .56 - i * .04, .18]);
+          wing.rotation.z = side * (-Math.PI / 2.2);
+        }
+      }
+      const halo = add(new THREE.TorusGeometry(.28, .04, 8, 24), material(0xffd75a, .3, .2), [0, 1.34, 0]);
+      halo.rotation.x = Math.PI / 2;
+    }
+  }
+  visual.userData.monsterName = type;
+  visual.userData.primaryMaterial ??= material(color, .4);
+  return visual;
+}
+
 function createMugButton(parent, text, position, action) {
   const group = new THREE.Group();
   group.position.set(...position);
@@ -307,6 +428,7 @@ function computerNextItem() {
     colorIndex = (colorIndex + 1) % playerColors.length;
     playerColor = playerColors[colorIndex];
     localStorage.setItem("muhg-color", String(playerColor));
+    refreshLocalAvatar();
   } else if (computerMenuIndex === 2) {
     computerItemIndex = (computerItemIndex + 1) % cosmeticCatalog.length;
   }
@@ -319,6 +441,7 @@ function computerSelect() {
   } else if (computerMenuIndex === 1) {
     playerColor = playerColors[colorIndex];
     localStorage.setItem("muhg-color", String(playerColor));
+    refreshLocalAvatar();
     showMessage("Character color: " + colorNames[colorIndex] + ".");
   } else {
     const cosmetic = cosmeticCatalog[computerItemIndex];
@@ -329,6 +452,7 @@ function computerSelect() {
     }
     playerCosmetic = cosmetic.name;
     localStorage.setItem("muhg-cosmetic", playerCosmetic);
+    refreshLocalAvatar();
     showMessage("Equipped " + cosmetic.name + ".");
   }
   updateComputerScreen();
@@ -425,7 +549,8 @@ function localRoomState() {
     yaw: rig.rotation.y,
     zone: currentZone,
     color: playerColor,
-    cosmetic: playerCosmetic
+    cosmetic: playerCosmetic,
+    monster: rig.userData.monster || "Mug Stalker"
   };
 }
 
@@ -442,17 +567,21 @@ function updateRemotePlayer(state) {
   if (!state.peerId || state.peerId === roomPeer?.id) return;
   if (!Array.isArray(state.position) || state.position.length !== 3 ||
       !state.position.every(Number.isFinite) || !Number.isFinite(state.yaw)) return;
+  const monsterName = typeof state.monster === "string" ? state.monster : "Mug Stalker";
   let avatar = remotePlayers.get(state.peerId);
-  if (!avatar) {
-    avatar = makeMug(scene, state.position, Number(state.color) || 0xe7dfca, false, .85);
+  if (!avatar || avatar.userData.monsterName !== monsterName) {
+    avatar?.removeFromParent();
+    avatar = makeMonsterVisual(monsterName, Number(state.color) || 0xe7dfca, .85);
     avatar.userData.kind = "remote-player";
     remotePlayers.set(state.peerId, avatar);
+    scene.add(avatar);
   }
   avatar.position.fromArray(state.position);
   avatar.rotation.y = state.yaw;
+  avatar.visible = !state.zone || state.zone === currentZone;
   const color = Number(state.color);
-  if (Number.isFinite(color) && avatar.userData.ceramic.color.getHex() !== color)
-    avatar.userData.ceramic.color.setHex(color);
+  if (Number.isFinite(color) && avatar.userData.primaryMaterial?.color.getHex() !== color)
+    avatar.userData.primaryMaterial?.color.setHex(color);
   if (avatar.userData.remoteCosmetic !== state.cosmetic) {
     const old = avatar.getObjectByName("Remote cosmetic");
     if (old) avatar.remove(old);
@@ -777,11 +906,23 @@ function becomeMonster() {
     localStorage.setItem("muhg-monsters", JSON.stringify([...ownedMonsters]));
   }
   rig.userData.monster = choice[0];
+  refreshLocalAvatar();
   if (choice[0] === "Angel Mug") {
     flightEnabled = true;
     addAngelWings();
   }
   showMessage("You became " + choice[0] + ". Get close to a player to tag them.");
+}
+
+function refreshLocalAvatar() {
+  localAvatar?.removeFromParent();
+  const viewWings = camera.getObjectByName("Angel Wings");
+  if (rig.userData.monster !== "Angel Mug" && viewWings) camera.remove(viewWings);
+  localAvatar = makeMonsterVisual(rig.userData.monster || "Mug Stalker", playerColor, .85);
+  localAvatar.userData.kind = "local-player";
+  const cosmetic = cosmeticCatalog.find((item) => item.name === playerCosmetic);
+  if (cosmetic) addRemoteCosmetic(localAvatar, cosmetic);
+  scene.add(localAvatar);
 }
 
 function addAngelWings() {
@@ -1195,9 +1336,15 @@ function animate(timeMs) {
 
   updateDesktop(delta);
   useGamepadInput(delta);
+  sendRoomState();
   updateMonsters(delta, time);
   updateProjectiles(delta);
 
+  if (localAvatar) {
+    localAvatar.position.copy(rig.position);
+    localAvatar.rotation.y = rig.rotation.y;
+    localAvatar.scale.setScalar(.85 * playerScale);
+  }
   for (const mug of collectibles)
     mug.position.y = mug.userData.baseY + Math.sin(time * 2 + mug.userData.floatSeed) * .09;
   scene.traverse((object) => {
@@ -1225,6 +1372,7 @@ function startWorld() {
   createFlashlight();
   setupControllers();
   enterZone("lobby");
+  refreshLocalAvatar();
 }
 
 $("startAudio").addEventListener("click", start);
@@ -1351,25 +1499,11 @@ function addFacilityMonster(parent, position, name, isCat = false) {
   root.position.set(...position);
   root.name = name;
   parent.add(root);
-  if (isCat) {
-    const body = new THREE.Mesh(new THREE.SphereGeometry(.65, 16, 12), mat.cat);
-    body.scale.set(1.3, .7, 1.45);
-    body.position.y = .6;
-    root.add(body);
-    for (const x of [-.35, .35]) {
-      const ear = box(root, [x, 1.15, -.5], [.22, .48, .18], material(0x6a2a27), "cat ear");
-      ear.rotation.z = x < 0 ? -.25 : .25;
-    }
-    const eye = material(0xff473a, .3);
-    for (const x of [-.2, .2]) {
-      const e = new THREE.Mesh(new THREE.SphereGeometry(.08, 10, 8), eye);
-      e.position.set(x, .78, -.55);
-      root.add(e);
-    }
-  } else {
-    makeMug(root, [0, 0, 0], 0x33231d, true, 1.25);
-  }
-  root.userData = { kind: "monster", monsterName: name, cat: isCat, health: 3, home: root.position.clone(), speed: isCat ? 2.6 : 1.7, nextScream: 0 };
+  const option = monsterOptions.find(([monsterName]) => name.includes(monsterName));
+  const color = option?.[2] ?? (isCat ? 0x777064 : 0x33231d);
+  root.add(makeMonsterVisual(name, color, isCat ? 1 : 1.25));
+  const cat = isCat || name.includes("Screaming Cat");
+  root.userData = { kind: "monster", monsterName: name, cat, health: 3, home: root.position.clone(), speed: cat ? 2.6 : 1.7, nextScream: 0 };
   monsters.push(root);
 }
 
