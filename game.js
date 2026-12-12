@@ -1146,7 +1146,7 @@ async function toggleVR() {
   try {
     setupAudio();
     const session = await navigator.xr.requestSession("immersive-vr", {
-      optionalFeatures: ["local-floor", "bounded-floor"]
+      optionalFeatures: ["local-floor"]
     });
     await renderer.xr.setSession(session);
     xrSession = session;
