@@ -64,6 +64,19 @@ let headlightEnabled = false;
 let playerScale = 1;
 let currentWeapon = "";
 let monstersCaught = 0;
+let playerColor = Number(localStorage.getItem("muhg-color") || 0xe7dfca);
+let playerCosmetic = localStorage.getItem("muhg-cosmetic") || "";
+let computerMenuIndex = 0;
+let computerItemIndex = 0;
+let roomCode = "";
+let computerScreen;
+let roomPeer;
+let roomIsHost = false;
+let roomConnections = new Map();
+let remotePlayers = new Map();
+let lastRoomSend = 0;
+let ownedCosmetics = new Set(JSON.parse(localStorage.getItem("muhg-cosmetics") || "[]"));
+let computerPosition = new THREE.Vector3(-1.7, 0, -2.4);
 let hiddenCollected = new Set(JSON.parse(localStorage.getItem("muhg-hidden-mugs") || "[]"));
 let currentPlayableMonster = "Mug Stalker";
 let audioContext;
@@ -160,6 +173,7 @@ function makeMug(parent, position, color = 0xe7dfca, monster = false, size = 1) 
   mug.position.set(...position);
   mug.scale.setScalar(size);
   const ceramic = material(color, .42);
+  mug.userData.ceramic = ceramic;
   const body = new THREE.Mesh(new THREE.CylinderGeometry(.42, .34, .82, 24), ceramic);
   body.position.y = .55;
   mug.add(body);
@@ -209,6 +223,278 @@ function createMugButton(parent, text, position, action) {
   interactables.push(sign);
 }
 
+const cosmeticColors = [
+  ["Cherry", 0xc94450], ["Ocean", 0x397bb5], ["Lime", 0x76a843], ["Grape", 0x8651ac],
+  ["Sunshine", 0xf0c243], ["Bubblegum", 0xe875ac], ["Mint", 0x51b99c], ["Midnight", 0x33394c],
+  ["Pumpkin", 0xd87931], ["Cloud", 0xe9e5d7]
+];
+const cosmeticStyles = {
+  hats: ["Cone Hat", "Top Hat", "Wizard Hat", "Beanie", "Crown", "Propeller Cap", "Cowboy Hat", "Halo", "Flower Hat", "Tiny Bucket"],
+  suits: ["Space Suit", "Raincoat", "Tuxedo", "Puffer Suit", "Striped Suit", "Overalls", "Knight Armor", "Cloud Robe", "Shark Suit", "Plaid Jacket"],
+  gloves: ["Boxing Gloves", "Oven Mitts", "Claw Gloves", "Puffy Gloves", "Rubber Gloves", "Star Gloves", "Fuzzy Mitts", "Robot Hands", "Garden Gloves", "Mittens"]
+};
+const cosmeticCatalog = [
+  ...cosmeticStyles.hats.flatMap((style) => cosmeticColors.slice(0, 4).map(([color, hex]) => ({ name: color + " " + style, kind: "hat", style, color: hex, price: 100 }))),
+  ...cosmeticStyles.suits.flatMap((style) => cosmeticColors.slice(3, 6).map(([color, hex]) => ({ name: color + " " + style, kind: "suit", style, color: hex, price: 100 }))),
+  ...cosmeticStyles.gloves.flatMap((style) => cosmeticColors.slice(6, 9).map(([color, hex]) => ({ name: color + " " + style, kind: "gloves", style, color: hex, price: 100 })))
+];
+
+function buildLobbyComputer(parent, position) {
+  const computer = new THREE.Group();
+  computer.position.set(...position);
+  parent.add(computer);
+  computerPosition.set(...position);
+  box(computer, [0, .8, 0], [3.7, .22, 1.8], mat.wood, "Lobby computer desk", true);
+  box(computer, [0, 1.85, -.55], [2.8, 1.25, .16], material(0x202c2b), "Lobby computer monitor", true);
+  computerScreen = label(computer, "ROOM CODE: (EMPTY)", [0, 1.86, -.66], .55);
+  const keyRows = ["QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM", "1234567890"];
+  keyRows.forEach((row, rowIndex) => {
+    const spacing = .32;
+    const startX = -(row.length - 1) * spacing / 2;
+    [...row].forEach((letter, column) => {
+      const key = box(computer, [startX + column * spacing, 1.06, .12 + rowIndex * .2], [.27, .13, .16], material(0x7d7158), "Keyboard " + letter);
+      key.userData.action = () => typeRoomCode(letter);
+      interactables.push(key);
+    });
+  });
+  const utilityKeys = [
+    ["UP", [-.68, 1.01, 1.02], () => changeComputerMenu(-1)],
+    ["DOWN", [-.2, 1.01, 1.02], () => changeComputerMenu(1)],
+    ["ENTER", [.38, 1.01, 1.02], computerSelect],
+    ["DEL", [.92, 1.01, 1.02], () => { roomCode = roomCode.slice(0, -1); updateComputerScreen(); }],
+    ["NEXT", [1.48, 1.01, 1.02], computerNextItem]
+  ];
+  utilityKeys.forEach(([text, keyPosition, action]) => {
+    const key = box(computer, keyPosition, [.46, .14, .2], material(0x9b8150), "Keyboard " + text);
+    key.userData.action = action;
+    interactables.push(key);
+    label(computer, text, [keyPosition[0], keyPosition[1] + .02, keyPosition[2] - .12], .14);
+  });
+  label(computer, "MUHG COMPUTER — ARROWS CHANGE MENUS", [0, 2.67, -.55], .34);
+  updateComputerScreen();
+}
+
+function updateComputerScreen() {
+  if (!computerScreen) return;
+  const page = ["ROOM CODE", "COLOR", "COSMETIC SHOP"][computerMenuIndex];
+  const detail = computerMenuIndex === 0
+    ? roomCode || "(type a code)"
+    : computerMenuIndex === 1
+      ? "COLOR " + (colorNames[colorIndex] || "Cream")
+      : (cosmeticCatalog[computerItemIndex]?.name || "Cosmetic") + " · 100 MUGS";
+  computerScreen.material.map.dispose();
+  computerScreen.material.map = textTexture(page + ": " + detail, "#f4d184");
+  computerScreen.material.needsUpdate = true;
+}
+
+const colorNames = ["Cream", "Cherry", "Ocean", "Lime", "Grape", "Sunshine", "Bubblegum", "Mint", "Midnight", "Pumpkin"];
+const playerColors = [0xe7dfca, 0xc94450, 0x397bb5, 0x76a843, 0x8651ac, 0xf0c243, 0xe875ac, 0x51b99c, 0x33394c, 0xd87931];
+let colorIndex = Math.max(0, playerColors.indexOf(playerColor));
+
+function changeComputerMenu(direction) {
+  computerMenuIndex = (computerMenuIndex + direction + 3) % 3;
+  updateComputerScreen();
+}
+
+function typeRoomCode(character) {
+  if (computerMenuIndex !== 0 || roomCode.length >= 24) return;
+  roomCode += character.toLowerCase();
+  updateComputerScreen();
+}
+
+function computerNextItem() {
+  if (computerMenuIndex === 1) {
+    colorIndex = (colorIndex + 1) % playerColors.length;
+    playerColor = playerColors[colorIndex];
+    localStorage.setItem("muhg-color", String(playerColor));
+  } else if (computerMenuIndex === 2) {
+    computerItemIndex = (computerItemIndex + 1) % cosmeticCatalog.length;
+  }
+  updateComputerScreen();
+}
+
+function computerSelect() {
+  if (computerMenuIndex === 0) {
+    joinPrivateRoom(roomCode);
+  } else if (computerMenuIndex === 1) {
+    playerColor = playerColors[colorIndex];
+    localStorage.setItem("muhg-color", String(playerColor));
+    showMessage("Character color: " + colorNames[colorIndex] + ".");
+  } else {
+    const cosmetic = cosmeticCatalog[computerItemIndex];
+    if (!ownedCosmetics.has(cosmetic.name)) {
+      if (!spendMugs(cosmetic.price)) return showMessage("You need 100 Coffee Mugs for this cosmetic.");
+      ownedCosmetics.add(cosmetic.name);
+      localStorage.setItem("muhg-cosmetics", JSON.stringify([...ownedCosmetics]));
+    }
+    playerCosmetic = cosmetic.name;
+    localStorage.setItem("muhg-cosmetic", playerCosmetic);
+    showMessage("Equipped " + cosmetic.name + ".");
+  }
+  updateComputerScreen();
+}
+
+async function joinPrivateRoom(value) {
+  const code = value.trim().toLowerCase();
+  if (!code) return showMessage("Type a room code on the computer first.");
+  if (!window.Peer) return showMessage("Online rooms could not load. Check your internet connection.");
+  if (!window.crypto?.subtle) return showMessage("Secure room codes require an HTTPS browser.");
+  if (roomPeer) roomPeer.destroy();
+  roomConnections.clear();
+  for (const avatar of remotePlayers.values()) avatar.removeFromParent();
+  remotePlayers.clear();
+  roomCode = code;
+  updateComputerScreen();
+  showMessage("Connecting to private room...");
+
+  try {
+    const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(code));
+    const roomId = "muhg-" + [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    const candidate = new window.Peer(roomId);
+    let opened = false;
+    let fallbackStarted = false;
+    candidate.on("open", () => {
+      opened = true;
+      roomPeer = candidate;
+      roomIsHost = true;
+      candidate.on("connection", setupRoomConnection);
+      showMessage("Room ready. Share the same code with a friend.");
+    });
+    candidate.on("error", (error) => {
+      if (opened) {
+        showMessage("Room connection error: " + error.type);
+        return;
+      }
+      if (error.type === "unavailable-id" && !fallbackStarted) {
+        fallbackStarted = true;
+        candidate.destroy();
+        connectToPrivateRoom(roomId);
+      } else {
+        showMessage("Could not create or join room: " + error.type);
+      }
+    });
+  } catch (error) {
+    showMessage("Could not prepare the room: " + error.message);
+  }
+}
+
+function connectToPrivateRoom(roomId) {
+  const peer = new window.Peer();
+  roomPeer = peer;
+  roomIsHost = false;
+  peer.on("open", () => {
+    const connection = peer.connect(roomId, { reliable: true });
+    setupRoomConnection(connection);
+  });
+  peer.on("error", (error) => showMessage("Room connection error: " + error.type));
+}
+
+function setupRoomConnection(connection) {
+  connection.on("open", () => {
+    roomConnections.set(connection.peer, connection);
+    showMessage("Connected to private room.");
+    if (roomIsHost) {
+      connection.send(localRoomState());
+      for (const avatar of remotePlayers.values())
+        if (avatar.userData.roomState) connection.send(avatar.userData.roomState);
+    }
+    sendRoomState();
+  });
+  connection.on("data", (data) => {
+    if (!data || data.type !== "state" || !Array.isArray(data.position)) return;
+    const state = { ...data, peerId: roomIsHost ? connection.peer : data.peerId || connection.peer };
+    updateRemotePlayer(state);
+    if (roomIsHost) {
+      for (const [peerId, other] of roomConnections)
+        if (peerId !== connection.peer && other.open) other.send(state);
+    }
+  });
+  connection.on("close", () => {
+    roomConnections.delete(connection.peer);
+    const avatar = remotePlayers.get(connection.peer);
+    avatar?.removeFromParent();
+    remotePlayers.delete(connection.peer);
+  });
+}
+
+function localRoomState() {
+  return {
+    type: "state",
+    peerId: roomPeer?.id || "player",
+    position: [rig.position.x, rig.position.y, rig.position.z],
+    yaw: rig.rotation.y,
+    zone: currentZone,
+    color: playerColor,
+    cosmetic: playerCosmetic
+  };
+}
+
+function sendRoomState() {
+  if (!roomPeer || roomConnections.size === 0) return;
+  if (performance.now() - lastRoomSend < 100) return;
+  lastRoomSend = performance.now();
+  const state = localRoomState();
+  for (const connection of roomConnections.values())
+    if (connection.open) connection.send(state);
+}
+
+function updateRemotePlayer(state) {
+  if (!state.peerId || state.peerId === roomPeer?.id) return;
+  if (!Array.isArray(state.position) || state.position.length !== 3 ||
+      !state.position.every(Number.isFinite) || !Number.isFinite(state.yaw)) return;
+  let avatar = remotePlayers.get(state.peerId);
+  if (!avatar) {
+    avatar = makeMug(scene, state.position, Number(state.color) || 0xe7dfca, false, .85);
+    avatar.userData.kind = "remote-player";
+    remotePlayers.set(state.peerId, avatar);
+  }
+  avatar.position.fromArray(state.position);
+  avatar.rotation.y = state.yaw;
+  const color = Number(state.color);
+  if (Number.isFinite(color) && avatar.userData.ceramic.color.getHex() !== color)
+    avatar.userData.ceramic.color.setHex(color);
+  if (avatar.userData.remoteCosmetic !== state.cosmetic) {
+    const old = avatar.getObjectByName("Remote cosmetic");
+    if (old) avatar.remove(old);
+    const cosmetic = cosmeticCatalog.find((item) => item.name === state.cosmetic);
+    if (cosmetic) addRemoteCosmetic(avatar, cosmetic);
+    avatar.userData.remoteCosmetic = state.cosmetic;
+  }
+  avatar.userData.roomState = state;
+}
+
+function addRemoteCosmetic(avatar, cosmetic) {
+  const group = new THREE.Group();
+  group.name = "Remote cosmetic";
+  const styleIndex = cosmeticStyles[{ hat: "hats", suit: "suits", gloves: "gloves" }[cosmetic.kind]].indexOf(cosmetic.style);
+  const accent = material(cosmetic.color, .55);
+  if (cosmetic.kind === "hat") {
+    const shape = styleIndex % 3;
+    const hat = new THREE.Mesh(
+      shape === 0 ? new THREE.ConeGeometry(.31, .48, 8)
+        : shape === 1 ? new THREE.CylinderGeometry(.2, .24, .38, 12)
+          : new THREE.TorusGeometry(.24, .09, 8, 16),
+      accent
+    );
+    hat.position.y = 1.16;
+    group.add(hat);
+    const brim = new THREE.Mesh(new THREE.CylinderGeometry(.34, .34, .07, 16), accent);
+    brim.position.y = 1.02;
+    group.add(brim);
+  } else if (cosmetic.kind === "suit") {
+    const suit = new THREE.Mesh(new THREE.CylinderGeometry(.44, .39, .58, 16), accent);
+    suit.position.y = .55;
+    group.add(suit);
+  } else {
+    for (const side of [-1, 1]) {
+      const glove = new THREE.Mesh(new THREE.SphereGeometry(.15, 10, 8), accent);
+      glove.position.set(side * .52, .55, 0);
+      group.add(glove);
+    }
+  }
+  avatar.add(group);
+}
+
 function buildLobby() {
   const lobby = new THREE.Group();
   lobby.name = "Lobby";
@@ -222,6 +508,7 @@ function buildLobby() {
   interactables.push(portal);
   label(lobby, "FACILITY", [-3.5, 1.6, 5.03], .55);
   createMugButton(lobby, "ENTER FACILITY", [-3.5, .25, 4.95], () => enterZone("facility"));
+  buildLobbyComputer(lobby, [-1.7, 0, -2.4]);
 
   const modes = box(lobby, [0, 1.25, 5.8], [2, 1.8, .25], material(0x293d39), "Game modes");
   label(lobby, "GAME MODES", [0, 2.3, 5.6], .45);
@@ -950,6 +1237,24 @@ renderer.domElement.addEventListener("mousedown", () => { mouseDown = true; });
 window.addEventListener("mouseup", () => { mouseDown = false; });
 window.addEventListener("keydown", (event) => {
   heldKeys.add(event.code);
+  if (currentZone === "lobby" && playerWorldPosition().distanceTo(computerPosition) < 5) {
+    if (event.code === "ArrowUp") {
+      changeComputerMenu(-1);
+      event.preventDefault();
+    } else if (event.code === "ArrowDown") {
+      changeComputerMenu(1);
+      event.preventDefault();
+    } else if (event.code === "Enter") {
+      computerSelect();
+      event.preventDefault();
+    } else if (computerMenuIndex === 0 && /^[a-z0-9]$/i.test(event.key)) {
+      typeRoomCode(event.key);
+    } else if (computerMenuIndex === 0 && event.code === "Backspace") {
+      roomCode = roomCode.slice(0, -1);
+      updateComputerScreen();
+      event.preventDefault();
+    }
+  }
   if (event.code === "Digit1") nextMonster();
   if (event.code === "Digit2") becomeMonster();
   if (event.code === "Digit3") sellOre();
@@ -961,6 +1266,7 @@ window.addEventListener("mousemove", (event) => {
   camera.rotation.x = THREE.MathUtils.clamp(camera.rotation.x - event.movementY * .002, -1.3, 1.3);
 });
 window.addEventListener("resize", resize);
+window.addEventListener("beforeunload", () => roomPeer?.destroy());
 renderer.setAnimationLoop(animate);
 startWorld();
 updateHud();
