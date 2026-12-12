@@ -10,6 +10,9 @@ p { color: #c9c8b7; line-height: 1.6; }
 .controls { font-size: .92rem; color: #9da69f; }
 button { margin: 1rem; border: 0; border-radius: 999px; padding: .9rem 2rem; background: #efb64f; color: #1b1913; font-weight: 800; font-size: 1rem; cursor: pointer; }
 button:hover { background: #ffce75; }
+.vr-button { position: fixed; z-index: 8; left: 50%; bottom: 1rem; transform: translateX(-50%); margin: 0; border: 1px solid #f3ead2; background: #24312dcc; color: #f3ead2; }
+.vr-button:hover { background: #35483dcc; }
+#vrError { position: fixed; z-index: 9; left: 50%; bottom: 4.5rem; transform: translateX(-50%); max-width: min(90vw, 36rem); color: #ffd1c4; text-align: center; font-size: .85rem; }
 small { margin-top: 1rem; color: #69716b; }
 #hud { display: none; position: fixed; z-index: 2; top: 1rem; left: 1rem; min-width: 13rem; padding: .8rem 1rem; border: 1px solid #e8c46a55; border-radius: .6rem; background: #101511bb; backdrop-filter: blur(8px); font-size: .82rem; }
 #hud.visible { display: grid; grid-template-columns: 1fr auto; gap: .35rem 1rem; }

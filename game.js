@@ -1,5 +1,4 @@
 import * as THREE from "three";
-import { VRButton } from "three/addons/webxr/VRButton.js";
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x101514);
@@ -18,9 +17,6 @@ renderer.xr.enabled = true;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 document.body.appendChild(renderer.domElement);
-document.body.appendChild(VRButton.createButton(renderer, {
-  optionalFeatures: ["local-floor", "bounded-floor"]
-}));
 
 scene.add(new THREE.HemisphereLight(0xffedc3, 0x182122, 1.25));
 const keyLight = new THREE.DirectionalLight(0xffdf9a, 1.2);
@@ -82,6 +78,7 @@ let hiddenCollected = new Set(JSON.parse(localStorage.getItem("muhg-hidden-mugs"
 let currentPlayableMonster = "Mug Stalker";
 let audioContext;
 let musicOscillator;
+let xrSession = null;
 let mouseDown = false;
 let previousTime = performance.now();
 
@@ -1130,6 +1127,40 @@ function start() {
   showMessage("Find the facility entrance.");
 }
 
+async function toggleVR() {
+  const button = $("enterVR");
+  const status = $("vrError");
+  status.textContent = "";
+  if (xrSession) {
+    try {
+      await xrSession.end();
+    } catch (error) {
+      status.textContent = "Couldn't exit VR: " + error.message;
+    }
+    return;
+  }
+  if (!navigator.xr) {
+    status.textContent = "This browser isn't exposing WebXR. Open the link directly in Meta Quest Browser.";
+    return;
+  }
+  try {
+    setupAudio();
+    const session = await navigator.xr.requestSession("immersive-vr", {
+      optionalFeatures: ["local-floor", "bounded-floor"]
+    });
+    await renderer.xr.setSession(session);
+    xrSession = session;
+    button.textContent = "Exit VR";
+    start();
+    session.addEventListener("end", () => {
+      xrSession = null;
+      button.textContent = "Enter VR";
+    }, { once: true });
+  } catch (error) {
+    status.textContent = "VR couldn't start (" + error.name + "): " + error.message;
+  }
+}
+
 function useGamepadInput(delta) {
   const session = renderer.xr.getSession();
   if (!session) return;
@@ -1376,6 +1407,7 @@ function startWorld() {
 }
 
 $("startAudio").addEventListener("click", start);
+$("enterVR").addEventListener("click", toggleVR);
 renderer.domElement.addEventListener("click", interactFromMouse);
 renderer.domElement.addEventListener("click", () => {
   if (!renderer.xr.isPresenting && document.pointerLockElement !== renderer.domElement)
