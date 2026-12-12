@@ -1,0 +1,1138 @@
+import * as THREE from "three";
+import { VRButton } from "three/addons/webxr/VRButton.js";
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x101514);
+scene.fog = new THREE.Fog(0x101514, 22, 75);
+
+const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.05, 180);
+camera.position.set(0, 1.65, 0);
+const rig = new THREE.Group();
+rig.add(camera);
+scene.add(rig);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(VRButton.createButton(renderer, {
+  optionalFeatures: ["local-floor", "bounded-floor"]
+}));
+
+scene.add(new THREE.HemisphereLight(0xffedc3, 0x182122, 1.25));
+const keyLight = new THREE.DirectionalLight(0xffdf9a, 1.2);
+keyLight.position.set(-5, 12, 4);
+scene.add(keyLight);
+
+const material = (color, roughness = .86, metalness = 0) =>
+  new THREE.MeshStandardMaterial({ color, roughness, metalness });
+const mat = {
+  wall: material(0x333a36), floor: material(0x262b29), trim: material(0x987245),
+  mug: material(0xe4ddca, .4), coffee: material(0x32170d, .3),
+  gold: material(0xeebd54, .38, .2), ore: material(0x68888a, .45, .2),
+  wood: material(0x533822), locker: material(0x4c5852),
+  yellow: material(0xb4a75d), carpet: material(0x5b4d25),
+  monster: material(0x211c1a), cat: material(0x777064)
+};
+
+const interactables = [];
+const solids = [];
+const monsters = [];
+const ores = [];
+const collectibles = [];
+const lines = [];
+const controllers = [];
+const raycaster = new THREE.Raycaster();
+const mouse = new THREE.Vector2();
+const heldKeys = new Set();
+const rayLine = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -3)]);
+const rayMaterial = new THREE.LineBasicMaterial({ color: 0xffd77e, transparent: true, opacity: .65 });
+let currentZone = "lobby";
+let coffeeMugs = Number(localStorage.getItem("muhg-wallet") || 0);
+let carriedOreValue = 0;
+let carriedOres = 0;
+let backpackSize = Number(localStorage.getItem("muhg-pack") || 10);
+let menuUnlocked = false;
+let godMode = false;
+let flightEnabled = false;
+let noclipEnabled = false;
+let penEnabled = false;
+let headlightEnabled = false;
+let playerScale = 1;
+let currentWeapon = "";
+let monstersCaught = 0;
+let hiddenCollected = new Set(JSON.parse(localStorage.getItem("muhg-hidden-mugs") || "[]"));
+let currentPlayableMonster = "Mug Stalker";
+let audioContext;
+let musicOscillator;
+let mouseDown = false;
+let previousTime = performance.now();
+
+const $ = (id) => document.getElementById(id);
+const hud = $("hud");
+const message = $("message");
+const statusZone = $("zone");
+const staticOverlay = $("static");
+const clock = new THREE.Clock();
+
+function box(parent, position, size, colorOrMaterial, name = "", solid = false) {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), typeof colorOrMaterial === "number" ? material(colorOrMaterial) : colorOrMaterial);
+  mesh.position.set(...position);
+  mesh.name = name;
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  mesh.userData.solid = solid;
+  parent.add(mesh);
+  if (solid) solids.push(mesh);
+  return mesh;
+}
+
+function textSprite(text, color = "#f4d184", width = 512, height = 128) {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext("2d");
+  context.clearRect(0, 0, width, height);
+  context.fillStyle = "rgba(10,14,12,.76)";
+  context.fillRect(6, 6, width - 12, height - 12);
+  context.strokeStyle = color;
+  context.lineWidth = 5;
+  context.strokeRect(8, 8, width - 16, height - 16);
+  context.fillStyle = color;
+  context.font = "bold 48px system-ui";
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  context.fillText(text, width / 2, height / 2, width - 32);
+  const texture = new THREE.CanvasTexture(canvas);
+  const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: texture, transparent: true, depthTest: false }));
+  sprite.scale.set(2.4, .6, 1);
+  return sprite;
+}
+
+function label(parent, text, position, scale = 1) {
+  const sprite = textSprite(text);
+  sprite.position.set(...position);
+  sprite.scale.multiplyScalar(scale);
+  parent.add(sprite);
+  return sprite;
+}
+
+function addButton(parent, text, position, action, color = 0x374b44, scale = [1.35, .35, .18]) {
+  const button = box(parent, position, scale, material(color, .55), text);
+  button.userData.action = action;
+  interactables.push(button);
+  const sign = label(parent, text, [position[0], position[1], position[2] - scale[2] * .62], .42);
+  sign.userData.action = action;
+  interactables.push(sign);
+  return button;
+}
+
+function buildRoom(parent, center, size, options = {}) {
+  const [x, y, z] = center;
+  const [w, h, d] = size;
+  box(parent, [x, y - .25, z], [w, .5, d], options.floor ?? mat.floor, "Floor", true);
+  box(parent, [x - w / 2, y + h / 2, z], [.5, h, d], options.wall ?? mat.wall, "Wall", true);
+  box(parent, [x + w / 2, y + h / 2, z], [.5, h, d], options.wall ?? mat.wall, "Wall", true);
+  box(parent, [x, y + h / 2, z + d / 2], [w, h, .5], options.wall ?? mat.wall, "Wall", true);
+  if (options.brokenBack) {
+    const gap = 4;
+    const piece = (w - gap) / 2;
+    box(parent, [x - (gap + piece) / 2, y + h / 2, z - d / 2], [piece, h, .5], options.wall ?? mat.wall, "Wall", true);
+    box(parent, [x + (gap + piece) / 2, y + h / 2, z - d / 2], [piece, h, .5], options.wall ?? mat.wall, "Wall", true);
+    box(parent, [x, y + h - .5, z - d / 2], [gap, 1, .5], options.wall ?? mat.wall, "Wall", true);
+    for (let i = 0; i < 13; i++) {
+      const rubble = box(parent,
+        [x + THREE.MathUtils.randFloat(-2, 2), y + .1 + Math.random() * .28, z - d / 2 + THREE.MathUtils.randFloat(-.4, .5)],
+        [THREE.MathUtils.randFloat(.2, .8), .18, .24], mat.trim, "Broken-wall rubble", true);
+      rubble.rotation.y = Math.random() * Math.PI;
+    }
+    label(parent, "BROKEN CONCRETE — NO ENTRY", [x, y + 3.45, z - d / 2 + .7], .55);
+  } else {
+    box(parent, [x, y + h / 2, z - d / 2], [w, h, .5], options.wall ?? mat.wall, "Wall", true);
+  }
+}
+
+function makeMug(parent, position, color = 0xe7dfca, monster = false, size = 1) {
+  const mug = new THREE.Group();
+  mug.position.set(...position);
+  mug.scale.setScalar(size);
+  const ceramic = material(color, .42);
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(.42, .34, .82, 24), ceramic);
+  body.position.y = .55;
+  mug.add(body);
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(.4, .045, 8, 24), ceramic);
+  rim.position.y = .98;
+  rim.rotation.x = Math.PI / 2;
+  mug.add(rim);
+  const coffee = new THREE.Mesh(new THREE.CircleGeometry(.35, 24), mat.coffee);
+  coffee.rotation.x = -Math.PI / 2;
+  coffee.position.y = .97;
+  mug.add(coffee);
+  const handle = new THREE.Mesh(new THREE.TorusGeometry(.27, .075, 8, 16), ceramic);
+  handle.position.set(.49, .57, 0);
+  handle.rotation.y = Math.PI / 2;
+  mug.add(handle);
+
+  const eyeWhite = material(monster ? 0xff5d3c : 0xffffff, .3);
+  const pupilMat = material(0x12100f, .22);
+  for (const x of [-.14, .14]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(monster ? .09 : .075, 12, 8), eyeWhite);
+    eye.position.set(x, .68, -.37);
+    mug.add(eye);
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(.035, 8, 6), pupilMat);
+    pupil.position.set(x + .02, .68, -.43);
+    mug.add(pupil);
+  }
+  const mouth = new THREE.Mesh(
+    new THREE.TorusGeometry(.09, .025, 6, 12, Math.PI),
+    material(monster ? 0x8e2019 : 0x201715)
+  );
+  mouth.position.set(0, .45, -.4);
+  mouth.rotation.z = Math.PI;
+  mug.add(mouth);
+  parent.add(mug);
+  return mug;
+}
+
+function createMugButton(parent, text, position, action) {
+  const group = new THREE.Group();
+  group.position.set(...position);
+  parent.add(group);
+  const plate = box(group, [0, 0, 0], [1.65, .42, .16], material(0x473b2b, .6), text);
+  plate.userData.action = action;
+  interactables.push(plate);
+  const sign = label(group, text, [0, 0, -.11], .45);
+  sign.userData.action = action;
+  interactables.push(sign);
+}
+
+function buildLobby() {
+  const lobby = new THREE.Group();
+  lobby.name = "Lobby";
+  scene.add(lobby);
+  buildRoom(lobby, [0, 0, 0], [14, 5, 14], { wall: material(0x33403b), floor: material(0x393e37) });
+  label(lobby, "MUHG", [0, 3.7, 6.7], 1.15);
+  label(lobby, "BREAK ROOM  //  SAFE ZONE", [0, 2.8, -6.7], .5);
+
+  const portal = box(lobby, [-3.5, 1.45, 5.2], [2.4, 2.7, .2], material(0x657d63, .3), "facility portal");
+  portal.userData.action = () => enterZone("facility");
+  interactables.push(portal);
+  label(lobby, "FACILITY", [-3.5, 1.6, 5.03], .55);
+  createMugButton(lobby, "ENTER FACILITY", [-3.5, .25, 4.95], () => enterZone("facility"));
+
+  const modes = box(lobby, [0, 1.25, 5.8], [2, 1.8, .25], material(0x293d39), "Game modes");
+  label(lobby, "GAME MODES", [0, 2.3, 5.6], .45);
+  createMugButton(lobby, "VOTE: NEXT MODE", [0, .8, 5.5], nextMode);
+  createMugButton(lobby, "VOTE: NEXT MAP", [0, .25, 5.5], nextMap);
+
+  buildKeypad(lobby, [3.55, 1.85, 5.5]);
+  createMachine(lobby, [5.2, 0, -2.7], "LOBBY EXCHANGE");
+  buildMirror(lobby, [5.3, 1.75, 4.8]);
+  return lobby;
+}
+
+function buildMirror(parent, position) {
+  const mirror = new THREE.Mesh(
+    new THREE.PlaneGeometry(1.8, 2.3),
+    new THREE.MeshBasicMaterial({ color: 0x72817e, side: THREE.DoubleSide, transparent: true, opacity: .65 })
+  );
+  mirror.position.set(...position);
+  mirror.rotation.y = -Math.PI / 2;
+  parent.add(mirror);
+  label(parent, "MUG MIRROR", [position[0] - .08, position[1] + 1.35, position[2]], .38);
+}
+
+function buildKeypad(parent, position) {
+  const pad = new THREE.Group();
+  pad.position.set(...position);
+  pad.rotation.y = -Math.PI / 2;
+  parent.add(pad);
+  box(pad, [0, 0, 0], [1.65, 2.2, .15], material(0x1b2624), "Secret keypad");
+  const display = label(pad, "ENTER CODE", [0, .8, -.1], .45);
+  let code = "";
+  const keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "CLR", "0", "OK"];
+  keys.forEach((key, index) => {
+    const row = Math.floor(index / 3);
+    const col = index % 3;
+    const x = (col - 1) * .48;
+    const y = .36 - row * .43;
+    const button = box(pad, [x, y, -.12], [.4, .32, .12], material(0x52605a, .55), "Key " + key);
+    const text = label(pad, key, [x, y, -.2], .32);
+    const action = () => {
+      if (key === "CLR") code = "";
+      else if (key === "OK") {
+        if (code === "7372") {
+          menuUnlocked = true;
+          display.material.map.dispose();
+          display.material.map = textTexture("ACCESS GRANTED", "#a9f6b6");
+          showMessage("Owner panel unlocked. This local PIN is not account security.");
+          buildModMenu();
+        } else {
+          code = "";
+          display.material.map.dispose();
+          display.material.map = textTexture("TRY AGAIN", "#ff8f78");
+        }
+      } else if (code.length < 4) code += key;
+
+      if (key !== "OK" && code !== "7372") {
+        display.material.map.dispose();
+        display.material.map = textTexture(code.length ? "*".repeat(code.length) : "ENTER CODE", "#f4d184");
+      }
+      display.material.map.needsUpdate = true;
+    };
+    button.userData.action = action;
+    text.userData.action = action;
+    interactables.push(button, text);
+  });
+  display.material.map.dispose();
+  display.material.map = textTexture("ENTER CODE", "#f4d184");
+}
+
+function textTexture(value, color) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 128;
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#101512";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = color;
+  ctx.font = "bold 46px system-ui";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(value, canvas.width / 2, canvas.height / 2);
+  return new THREE.CanvasTexture(canvas);
+}
+
+function buildModMenu() {
+  if (scene.getObjectByName("Owner Mod Panel")) return;
+  const menu = new THREE.Group();
+  menu.name = "Owner Mod Panel";
+  menu.position.set(2.8, 1.7, 5.7);
+  menu.rotation.y = -Math.PI / 2;
+  scene.add(menu);
+  box(menu, [0, 0, 0], [2.8, 4.2, .2], material(0x131b1a), "Mod menu panel");
+  label(menu, "MUHG OWNER TOYS", [0, 1.72, -.14], .6);
+  const options = [
+    ["FLIGHT ON/OFF", () => { flightEnabled = !flightEnabled; showMessage("Flight " + (flightEnabled ? "enabled — hold both triggers." : "off.")); }],
+    ["NOCLIP ON/OFF", () => { noclipEnabled = !noclipEnabled; flightEnabled ||= noclipEnabled; showMessage("Noclip " + (noclipEnabled ? "on" : "off")); }],
+    ["DRAWING PEN", () => { penEnabled = !penEnabled; showMessage("Drawing pen " + (penEnabled ? "on — hold right trigger." : "off")); }],
+    ["SIZE +", () => { playerScale = Math.min(2, playerScale + .25); rig.scale.setScalar(playerScale); }],
+    ["SIZE -", () => { playerScale = Math.max(.5, playerScale - .25); rig.scale.setScalar(playerScale); }],
+    ["INVINCIBLE", () => { godMode = !godMode; showMessage("Invincible " + (godMode ? "on" : "off")); }],
+    ["NEXT MONSTER", nextMonster],
+    ["BECOME MONSTER", becomeMonster],
+    ["SPAWN MONSTER", spawnMonster],
+    ["VOTE MAP", nextMap],
+    ["VOTE MODE", nextMode],
+    ["ARCADE WEAPONS", () => { currentWeapon = "rpg"; showMessage("Arcade RPG ready — press right trigger." ); }],
+    ["BACK TO LOBBY", () => enterZone("lobby")]
+  ];
+  options.forEach(([text, action], index) => {
+    const row = index % 7;
+    const column = Math.floor(index / 7);
+    createMugButton(menu, text, [(column - .5) * 1.15, .95 - row * .43, -.15], action);
+  });
+}
+
+const monsterOptions = [
+  ["Mug Stalker", 0, 0x33231d],
+  ["Screaming Cat", 150, 0x817264],
+  ["Rust Mug", 300, 0xa24e2d],
+  ["Neon Mug", 500, 0x22cb8a],
+  ["Mold Mug", 700, 0x638d3f],
+  ["Espresso Demon", 950, 0x701f2a],
+  ["Jelly Cup", 1250, 0xa74ac7],
+  ["Starry Thermos", 1600, 0x334fa3],
+  ["Void Mug", 2200, 0x171323],
+  ["Cappuccino King", 3000, 0xe9ad3e],
+  ["Angel Mug", 0, 0xffefb4]
+];
+let monsterIndex = 0;
+let ownedMonsters = new Set(JSON.parse(localStorage.getItem("muhg-monsters") || '["Mug Stalker"]'));
+let currentMap = "Facility";
+const modeOptions = ["Sandbox", "Infection", "Two Monsters", "Shapeshifter"];
+let modeIndex = 0;
+let projectiles = [];
+let currentStroke;
+let catchUntil = 0;
+let flashlight;
+
+function enterZone(zone) {
+  currentZone = zone;
+  const destination = zone === "lobby"
+    ? new THREE.Vector3(0, 0, 0)
+    : zone === "facility"
+      ? new THREE.Vector3(32, 0, 0)
+      : new THREE.Vector3(32, 0, -21);
+  rig.position.copy(destination);
+  if (zone === "lobby") rig.position.z = 0;
+  else rig.position.z += zone === "facility" ? -12 : 1;
+  scene.fog.color.set(zone === "liminal" ? 0x72653a : zone === "facility" ? 0x171d1c : 0x101514);
+  scene.fog.near = zone === "liminal" ? 5 : 20;
+  scene.fog.far = zone === "liminal" ? 34 : 75;
+  statusZone.textContent = zone.toUpperCase();
+  setMusicZone(zone);
+  showMessage(zone === "lobby" ? "Safe room. The keypad is on the wall." :
+    zone === "facility" ? "Find ore, sell it at the exchange, and watch for movement." :
+    "The hallway loops. The EXIT signs are lying.");
+}
+
+function showMessage(text) {
+  message.textContent = text;
+  clearTimeout(showMessage.timer);
+  showMessage.timer = setTimeout(() => { message.textContent = ""; }, 4200);
+}
+
+function updateHud() {
+  $("wallet").textContent = "☕ " + coffeeMugs;
+  $("inventory").textContent = "ORE " + carriedOres + "/" + backpackSize;
+  if (currentZone === "facility" || currentZone === "liminal")
+    $("inventory").textContent += " · HIDDEN " + hiddenCollected.size + "/10";
+}
+
+function buildMessageBoard() {
+  const board = new THREE.Group();
+  board.position.set(-5.4, 2.2, 5.2);
+  scene.add(board);
+  box(board, [0, 0, 0], [2.4, 1.4, .18], material(0x29302a));
+  label(board, "MUHG NOTICE BOARD", [0, .45, -.12], .42);
+  label(board, "MINE ORE · SELL IT · BUY COSMETICS", [0, .05, -.13], .27);
+  label(board, "10 LITTLE MUGS HIDE IN THE FACILITY", [0, -.32, -.13], .25);
+}
+
+function mineOre(ore) {
+  if (carriedOres >= backpackSize) {
+    showMessage("Backpack full. Sell your ore at a Mug Exchange.");
+    return;
+  }
+  ore.userData.hits++;
+  ore.scale.multiplyScalar(.86);
+  if (ore.userData.hits >= ore.userData.maxHits) {
+    carriedOres++;
+    carriedOreValue += ore.userData.value;
+    removeInteractive(ore);
+    ore.removeFromParent();
+    showMessage("Found " + ore.userData.label + " (size value " + ore.userData.value + ").");
+  } else {
+    showMessage("Crack! Hit " + ore.userData.label + " " + (ore.userData.maxHits - ore.userData.hits) + " more time(s).");
+  }
+  updateHud();
+}
+
+function sellOre() {
+  if (!carriedOreValue) {
+    showMessage("You have no ore to sell.");
+    return;
+  }
+  coffeeMugs += carriedOreValue;
+  localStorage.setItem("muhg-wallet", String(coffeeMugs));
+  showMessage("Sold " + carriedOres + " ore for " + carriedOreValue + " Coffee Mugs.");
+  carriedOres = 0;
+  carriedOreValue = 0;
+  updateHud();
+}
+
+function buyBackpack(mega) {
+  const price = mega ? 1200 : 350;
+  const capacity = mega ? 50 : 25;
+  if (backpackSize >= capacity) return showMessage("You already have that backpack.");
+  if (!spendMugs(price)) return showMessage("Not enough Coffee Mugs.");
+  backpackSize = capacity;
+  localStorage.setItem("muhg-pack", String(backpackSize));
+  updateHud();
+  showMessage("Backpack upgraded to " + capacity + " ore.");
+}
+
+function buyWeapon(kind) {
+  const prices = { pistol: 250, rpg: 900, confetti: 500 };
+  if (!spendMugs(prices[kind])) return showMessage("Not enough Coffee Mugs.");
+  currentWeapon = kind;
+  showMessage(kind.toUpperCase() + " equipped. Point and squeeze the trigger.");
+}
+
+function spendMugs(amount) {
+  if (coffeeMugs < amount) return false;
+  coffeeMugs -= amount;
+  localStorage.setItem("muhg-wallet", String(coffeeMugs));
+  updateHud();
+  return true;
+}
+
+function nextMap() {
+  const maps = ["Facility", "Boiler Wing", "Drainage Tunnels"];
+  currentMap = maps[(maps.indexOf(currentMap) + 1) % maps.length];
+  showMessage("Your map vote: " + currentMap + " (local prototype vote)");
+}
+
+function nextMode() {
+  modeIndex = (modeIndex + 1) % modeOptions.length;
+  showMessage("Your game-mode vote: " + modeOptions[modeIndex] + " (local prototype vote)");
+}
+
+function nextMonster() {
+  const available = monsterOptions.slice(0, hiddenCollected.size >= 10 ? monsterOptions.length : monsterOptions.length - 1);
+  monsterIndex = (monsterIndex + 1) % available.length;
+  currentPlayableMonster = available[monsterIndex][0];
+  showMessage(currentPlayableMonster + " — " + (ownedMonsters.has(currentPlayableMonster)
+    ? "unlocked" : "costs " + available[monsterIndex][1] + " Coffee Mugs"));
+}
+
+function becomeMonster() {
+  const choice = monsterOptions.find((entry) => entry[0] === currentPlayableMonster) || monsterOptions[0];
+  if (choice[0] === "Angel Mug" && hiddenCollected.size < 10)
+    return showMessage("Find all 10 hidden mugs to unlock the Angel Mug.");
+  if (!ownedMonsters.has(choice[0])) {
+    if (!spendMugs(choice[1])) return showMessage("Not enough Coffee Mugs for " + choice[0] + ".");
+    ownedMonsters.add(choice[0]);
+    localStorage.setItem("muhg-monsters", JSON.stringify([...ownedMonsters]));
+  }
+  rig.userData.monster = choice[0];
+  if (choice[0] === "Angel Mug") {
+    flightEnabled = true;
+    addAngelWings();
+  }
+  showMessage("You became " + choice[0] + ". Get close to a player to tag them.");
+}
+
+function addAngelWings() {
+  const old = rig.getObjectByName("Angel Wings");
+  if (old) rig.remove(old);
+  const wings = new THREE.Group();
+  wings.name = "Angel Wings";
+  camera.add(wings);
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < 5; i++) {
+      const feather = new THREE.Mesh(
+        new THREE.ConeGeometry(.12, .72 - i * .06, 5),
+        material(i === 0 ? 0xffd76b : 0xfff0c4, .38, .08)
+      );
+      feather.position.set(side * (.35 + i * .13), -.35 + i * .1, -.75);
+      feather.rotation.z = side * (-.55 - i * .08);
+      wings.add(feather);
+    }
+  }
+}
+
+function spawnMonster() {
+  const choice = monsterOptions.find((entry) => entry[0] === currentPlayableMonster) || monsterOptions[0];
+  const point = playerWorldPosition().add(cameraWorldForward().multiplyScalar(5));
+  addFacilityMonster(scene, [point.x, 0, point.z], choice[0] + " (spawned)", choice[0] === "Screaming Cat");
+  showMessage("Spawned " + choice[0] + ".");
+}
+
+function addHiddenMug(id, position) {
+  if (hiddenCollected.has(id)) return;
+  const mug = makeMug(scene, position, 0xf3c65d, false, .42);
+  mug.name = "Hidden golden mug";
+  mug.userData.kind = "collectible";
+  mug.userData.id = id;
+  mug.userData.floatSeed = Math.random() * Math.PI * 2;
+  interactables.push(mug);
+  collectibles.push(mug);
+}
+
+function collectMug(mug) {
+  if (hiddenCollected.has(mug.userData.id)) return;
+  hiddenCollected.add(mug.userData.id);
+  localStorage.setItem("muhg-hidden-mugs", JSON.stringify([...hiddenCollected]));
+  coffeeMugs += 100;
+  localStorage.setItem("muhg-wallet", String(coffeeMugs));
+  mug.removeFromParent();
+  removeInteractive(mug);
+  if (hiddenCollected.size >= 10) {
+    ownedMonsters.add("Angel Mug");
+    currentPlayableMonster = "Angel Mug";
+    localStorage.setItem("muhg-monsters", JSON.stringify([...ownedMonsters]));
+    showMessage("All 10 found! Secret Angel Mug unlocked — check the mod menu.");
+  } else {
+    showMessage("Hidden mug " + hiddenCollected.size + "/10. +100 Coffee Mugs.");
+  }
+  updateHud();
+}
+
+function removeInteractive(object) {
+  const index = interactables.indexOf(object);
+  if (index >= 0) interactables.splice(index, 1);
+}
+
+function activate(object) {
+  if (!object) return;
+  if (object.userData.action) {
+    object.userData.action();
+  } else if (object.userData.kind === "ore") {
+    mineOre(object);
+  } else if (object.userData.kind === "collectible") {
+    collectMug(object);
+  } else if (object.userData.kind === "monster") {
+    showMessage(object.userData.monsterName + " is hunting.");
+  }
+}
+
+function playerWorldPosition() {
+  const position = new THREE.Vector3();
+  camera.getWorldPosition(position);
+  return position;
+}
+
+function cameraWorldForward() {
+  const direction = new THREE.Vector3();
+  camera.getWorldDirection(direction);
+  return direction.normalize();
+}
+
+function moveRig(delta) {
+  if (!delta.lengthSq()) return;
+  const radius = .28 * playerScale;
+  const canOccupy = (position) => {
+    if (noclipEnabled) return true;
+    const bottom = position.y;
+    const top = position.y + camera.position.y * playerScale;
+    for (const solid of solids) {
+      solid.updateWorldMatrix(true, false);
+      const bounds = new THREE.Box3().setFromObject(solid);
+      if (bottom >= bounds.max.y || top <= bounds.min.y) continue;
+      const closestX = THREE.MathUtils.clamp(position.x, bounds.min.x, bounds.max.x);
+      const closestZ = THREE.MathUtils.clamp(position.z, bounds.min.z, bounds.max.z);
+      if ((position.x - closestX) ** 2 + (position.z - closestZ) ** 2 < radius ** 2)
+        return false;
+    }
+    return true;
+  };
+  for (const axis of ["x", "z", "y"]) {
+    const step = new THREE.Vector3();
+    step[axis] = delta[axis];
+    const candidate = rig.position.clone().add(step);
+    if (canOccupy(candidate)) rig.position.copy(candidate);
+  }
+}
+
+function interactFromController(controller) {
+  raycaster.setFromXRController(controller);
+  const hits = raycaster.intersectObjects(interactables, true);
+  if (!hits.length) return;
+  let object = hits[0].object;
+  while (object && !object.userData.action && !object.userData.kind)
+    object = object.parent;
+  if (object) activate(object);
+}
+
+function interactFromMouse(event) {
+  mouse.x = event.clientX / innerWidth * 2 - 1;
+  mouse.y = -(event.clientY / innerHeight) * 2 + 1;
+  raycaster.setFromCamera(mouse, camera);
+  const hits = raycaster.intersectObjects(interactables, true);
+  if (!hits.length) return;
+  let object = hits[0].object;
+  while (object && !object.userData.action && !object.userData.kind)
+    object = object.parent;
+  if (object) activate(object);
+}
+
+function setupControllers() {
+  for (let i = 0; i < 2; i++) {
+    const controller = renderer.xr.getController(i);
+    controller.userData.index = i;
+    controller.addEventListener("selectstart", () => interactFromController(controller));
+    const ray = new THREE.Line(rayLine.clone(), rayMaterial.clone());
+    ray.scale.z = 1;
+    controller.add(ray);
+    scene.add(controller);
+    controllers.push(controller);
+  }
+}
+
+function createFlashlight() {
+  flashlight = new THREE.SpotLight(0xdce9ff, 12, 24, Math.PI / 5, .45, 1.4);
+  flashlight.position.set(0, 0, 0);
+  flashlight.target.position.set(0, 0, -1);
+  camera.add(flashlight);
+  camera.add(flashlight.target);
+  flashlight.visible = false;
+}
+
+function setupAudio() {
+  if (audioContext) return;
+  audioContext = new (window.AudioContext || window.webkitAudioContext)();
+  const gain = audioContext.createGain();
+  gain.gain.value = .025;
+  gain.connect(audioContext.destination);
+  musicOscillator = audioContext.createOscillator();
+  musicOscillator.type = "sine";
+  musicOscillator.frequency.value = 164.81;
+  musicOscillator.connect(gain);
+  musicOscillator.start();
+  const second = audioContext.createOscillator();
+  const secondGain = audioContext.createGain();
+  second.type = "triangle";
+  second.frequency.value = 220;
+  secondGain.gain.value = .012;
+  second.connect(secondGain).connect(audioContext.destination);
+  second.start();
+}
+
+function setMusicZone(zone) {
+  if (!musicOscillator || !audioContext) return;
+  const notes = zone === "lobby" ? [164.81, 196, 246.94, 293.66] : [46.25, 55, 61.74, 73.42];
+  musicOscillator.frequency.setTargetAtTime(notes[Math.floor(Math.random() * notes.length)], audioContext.currentTime, .35);
+}
+
+function makeNoise() {
+  if (!audioContext) return;
+  const length = audioContext.sampleRate * .18;
+  const buffer = audioContext.createBuffer(1, length, audioContext.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
+  const source = audioContext.createBufferSource();
+  const gain = audioContext.createGain();
+  gain.gain.value = .12;
+  source.buffer = buffer;
+  source.connect(gain).connect(audioContext.destination);
+  source.start();
+}
+
+function start() {
+  setupAudio();
+  $("intro").classList.add("hidden");
+  hud.classList.add("visible");
+  $("crosshair").style.display = "block";
+  updateHud();
+  showMessage("Find the facility entrance.");
+}
+
+function useGamepadInput(delta) {
+  const session = renderer.xr.getSession();
+  if (!session) return;
+  const left = [...session.inputSources].find((source) => source.handedness === "left");
+  const right = [...session.inputSources].find((source) => source.handedness === "right");
+  const leftPad = left?.gamepad;
+  const rightPad = right?.gamepad;
+  const leftStick = leftPad?.axes ?? [];
+  const x = leftStick.length >= 4 ? leftStick[2] : leftStick[0] || 0;
+  const y = leftStick.length >= 4 ? leftStick[3] : leftStick[1] || 0;
+
+  const forward = cameraWorldForward();
+  forward.y = 0;
+  forward.normalize();
+  const rightVector = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+  const move = forward.multiplyScalar(-y).add(rightVector.multiplyScalar(x));
+  const leftTrigger = !!leftPad?.buttons?.[0]?.pressed;
+  const rightTrigger = !!rightPad?.buttons?.[0]?.pressed;
+  if (flightEnabled && leftTrigger && rightTrigger)
+    moveRig(cameraWorldForward().multiplyScalar(5 * delta));
+  else
+    moveRig(move.multiplyScalar(3.2 * delta));
+
+  const leftY = !!leftPad?.buttons?.[5]?.pressed;
+  if (leftY && !useGamepadInput.previousY) {
+    headlightEnabled = !headlightEnabled;
+    flashlight.visible = headlightEnabled;
+    showMessage("Headlight " + (headlightEnabled ? "on" : "off"));
+  }
+  useGamepadInput.previousY = leftY;
+
+  if (penEnabled && rightTrigger && controllers[1]) drawAt(controllers[1].position);
+  else currentStroke = null;
+  if (rightTrigger && currentWeapon && !useGamepadInput.wasFiring)
+    fireWeapon();
+  useGamepadInput.wasFiring = rightTrigger && !!currentWeapon;
+}
+
+function drawAt(position) {
+  if (!currentStroke) {
+    const geometry = new THREE.BufferGeometry();
+    const material = new THREE.LineBasicMaterial({ color: 0xff9f40, linewidth: 3 });
+    currentStroke = new THREE.Line(geometry, material);
+    currentStroke.userData.points = [];
+    scene.add(currentStroke);
+    lines.push(currentStroke);
+  }
+  currentStroke.userData.points.push(position.clone());
+  currentStroke.geometry.setFromPoints(currentStroke.userData.points);
+}
+
+function fireWeapon() {
+  const direction = cameraWorldForward();
+  const projectile = new THREE.Mesh(
+    new THREE.SphereGeometry(currentWeapon === "rpg" ? .16 : .07, 10, 8),
+    material(currentWeapon === "confetti" ? Math.random() * 0xffffff : 0xff9e36, .3)
+  );
+  projectile.position.copy(playerWorldPosition()).add(direction.clone().multiplyScalar(.45));
+  projectile.userData = { direction, speed: currentWeapon === "rpg" ? 12 : 25, life: 3, damage: currentWeapon === "rpg" ? 3 : 1, explosive: currentWeapon === "rpg" };
+  scene.add(projectile);
+  projectiles.push(projectile);
+}
+
+function updateProjectiles(delta) {
+  for (let i = projectiles.length - 1; i >= 0; i--) {
+    const shot = projectiles[i];
+    shot.position.add(shot.userData.direction.clone().multiplyScalar(shot.userData.speed * delta));
+    shot.userData.life -= delta;
+    let hit = false;
+    for (const monster of [...monsters]) {
+      if (shot.position.distanceTo(monster.getWorldPosition(new THREE.Vector3())) < 1.1) {
+        monster.userData.health -= shot.userData.damage;
+        if (shot.userData.explosive) {
+          for (const nearby of monsters) {
+            if (nearby.position.distanceTo(monster.position) < 4) nearby.userData.health -= 2;
+          }
+        }
+        hit = true;
+        if (monster.userData.health <= 0) {
+          showMessage(monster.userData.monsterName + " defeated! Ceramic chips everywhere.");
+          monster.removeFromParent();
+          monsters.splice(monsters.indexOf(monster), 1);
+        } else {
+          showMessage("Bonk! " + monster.userData.health + " hit(s) left.");
+        }
+        break;
+      }
+    }
+    if (hit || shot.userData.life <= 0) {
+      shot.removeFromParent();
+      projectiles.splice(i, 1);
+    }
+  }
+}
+
+function updateMonsters(delta, time) {
+  const player = playerWorldPosition();
+  let closest = Infinity;
+  for (const monster of monsters) {
+    const position = monster.getWorldPosition(new THREE.Vector3());
+    const distance = position.distanceTo(player);
+    closest = Math.min(closest, distance);
+    if (currentZone === "facility" || currentZone === "liminal") {
+      if (distance < 17 && !godMode && Date.now() > catchUntil) {
+        const target = player.clone();
+        target.y = position.y;
+        const direction = target.sub(position).normalize();
+        const localDirection = monster.parent ? monster.parent.worldToLocal(position.clone().add(direction)).sub(monster.position).normalize() : direction;
+        monster.position.add(localDirection.multiplyScalar(monster.userData.speed * delta));
+        if (distance < 1.35) catchPlayer();
+      } else {
+        monster.position.x += Math.sin(time * .35 + position.z) * delta * .18;
+      }
+      if (monster.userData.cat && distance < 18 && time > monster.userData.nextScream) {
+        playMeow();
+        monster.userData.nextScream = time + 2.5;
+      }
+    }
+  }
+  if (currentZone === "facility" || currentZone === "liminal") {
+    const danger = Math.max(0, 1 - (closest - 2) / 12);
+    staticOverlay.style.display = danger > .02 ? "block" : "none";
+    staticOverlay.style.opacity = String(Math.min(.75, danger * .7));
+    if (danger > .2 && Math.random() < danger * delta * 1.3) makeNoise();
+  } else {
+    staticOverlay.style.display = "none";
+    staticOverlay.style.opacity = "0";
+  }
+}
+
+function playMeow() {
+  if (!audioContext) return;
+  const osc = audioContext.createOscillator();
+  const gain = audioContext.createGain();
+  osc.type = "sawtooth";
+  osc.frequency.setValueAtTime(560, audioContext.currentTime);
+  osc.frequency.exponentialRampToValueAtTime(150, audioContext.currentTime + .28);
+  gain.gain.setValueAtTime(.0001, audioContext.currentTime);
+  gain.gain.exponentialRampToValueAtTime(.05, audioContext.currentTime + .03);
+  gain.gain.exponentialRampToValueAtTime(.0001, audioContext.currentTime + .35);
+  osc.connect(gain).connect(audioContext.destination);
+  osc.start();
+  osc.stop(audioContext.currentTime + .36);
+}
+
+function catchPlayer() {
+  if (godMode || Date.now() < catchUntil) return;
+  catchUntil = Date.now() + 3500;
+  monstersCaught++;
+  rig.position.set(0, 0, 0);
+  currentZone = "lobby";
+  statusZone.textContent = "LOBBY";
+  setMusicZone("lobby");
+  showMessage("Caught! You wake up back in the break room.");
+}
+
+function updateDesktop(delta) {
+  if (renderer.xr.isPresenting) return;
+  const forward = cameraWorldForward();
+  forward.y = 0;
+  forward.normalize();
+  const right = new THREE.Vector3().crossVectors(forward, new THREE.Vector3(0, 1, 0)).normalize();
+  const move = new THREE.Vector3();
+  if (heldKeys.has("KeyW")) move.add(forward);
+  if (heldKeys.has("KeyS")) move.sub(forward);
+  if (heldKeys.has("KeyD")) move.add(right);
+  if (heldKeys.has("KeyA")) move.sub(right);
+  if (move.lengthSq()) moveRig(move.normalize().multiplyScalar((flightEnabled && heldKeys.has("Space") ? 6 : 3.2) * delta));
+  if (flightEnabled && heldKeys.has("Space")) moveRig(new THREE.Vector3(0, 3 * delta, 0));
+  if (flightEnabled && heldKeys.has("ShiftLeft")) moveRig(new THREE.Vector3(0, -3 * delta, 0));
+  if (penEnabled && mouseDown) drawAt(playerWorldPosition().add(cameraWorldForward().multiplyScalar(.8)));
+  if (!mouseDown) currentStroke = null;
+
+  if (heldKeys.has("KeyY") && !updateDesktop.y) {
+    headlightEnabled = !headlightEnabled;
+    flashlight.visible = headlightEnabled;
+  }
+  updateDesktop.y = heldKeys.has("KeyY");
+  if (heldKeys.has("KeyF") && !updateDesktop.f) {
+    flightEnabled = !flightEnabled;
+    showMessage("Flight " + (flightEnabled ? "enabled — hold both triggers in VR or Space on desktop." : "off"));
+  }
+  updateDesktop.f = heldKeys.has("KeyF");
+  if (heldKeys.has("KeyE") && !updateDesktop.e) {
+    const position = playerWorldPosition();
+    if (currentZone === "lobby" && position.distanceTo(new THREE.Vector3(-3.5, 1.65, 5.2)) < 3)
+      enterZone("facility");
+    else if (currentZone === "facility" && position.distanceTo(new THREE.Vector3(32, 1.65, -20.5)) < 4)
+      enterZone("liminal");
+    else if (currentZone === "facility" && position.distanceTo(new THREE.Vector3(15, 1.65, -17)) < 4)
+      enterZone("lobby");
+    else if (currentZone === "liminal" && position.distanceTo(new THREE.Vector3(32, 1.65, -22)) < 5)
+      enterZone("facility");
+    else
+      showMessage("Move close to a doorway or button to use it.");
+  }
+  updateDesktop.e = heldKeys.has("KeyE");
+}
+
+function animate(timeMs) {
+  const time = timeMs / 1000;
+  const delta = Math.min(.05, Math.max(.001, (timeMs - previousTime) / 1000));
+  previousTime = timeMs;
+
+  updateDesktop(delta);
+  useGamepadInput(delta);
+  updateMonsters(delta, time);
+  updateProjectiles(delta);
+
+  for (const mug of collectibles)
+    mug.position.y = mug.userData.baseY + Math.sin(time * 2 + mug.userData.floatSeed) * .09;
+  scene.traverse((object) => {
+    if (object.isPointLight && object.userData.flicker !== undefined) {
+      object.userData.flicker -= delta;
+      if (object.userData.flicker <= 0) {
+        object.intensity = Math.random() > .2 ? 1.2 : .08;
+        object.userData.flicker = Math.random() * .15 + (object.intensity > .5 ? 1.5 : .08);
+      }
+    }
+  });
+  renderer.render(scene, camera);
+}
+
+function resize() {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+}
+
+function startWorld() {
+  buildLobby();
+  buildFacility();
+  buildMessageBoard();
+  createFlashlight();
+  setupControllers();
+  enterZone("lobby");
+}
+
+$("startAudio").addEventListener("click", start);
+renderer.domElement.addEventListener("click", interactFromMouse);
+renderer.domElement.addEventListener("click", () => {
+  if (!renderer.xr.isPresenting && document.pointerLockElement !== renderer.domElement)
+    renderer.domElement.requestPointerLock();
+});
+renderer.domElement.addEventListener("mousedown", () => { mouseDown = true; });
+window.addEventListener("mouseup", () => { mouseDown = false; });
+window.addEventListener("keydown", (event) => {
+  heldKeys.add(event.code);
+  if (event.code === "Digit1") nextMonster();
+  if (event.code === "Digit2") becomeMonster();
+  if (event.code === "Digit3") sellOre();
+});
+window.addEventListener("keyup", (event) => heldKeys.delete(event.code));
+window.addEventListener("mousemove", (event) => {
+  if (document.pointerLockElement !== renderer.domElement || renderer.xr.isPresenting) return;
+  rig.rotation.y -= event.movementX * .002;
+  camera.rotation.x = THREE.MathUtils.clamp(camera.rotation.x - event.movementY * .002, -1.3, 1.3);
+});
+window.addEventListener("resize", resize);
+renderer.setAnimationLoop(animate);
+startWorld();
+updateHud();
+function createMachine(parent, position, title) {
+  const machine = new THREE.Group();
+  machine.position.set(...position);
+  parent.add(machine);
+  box(machine, [0, 1.1, 0], [2.1, 2.2, .8], material(0x60432d), "Coffee Mug Exchange", true);
+  label(machine, title, [0, 2.2, -.43], .38);
+  createMugButton(machine, "SELL ORES", [-.52, 1.55, -.46], sellOre);
+  createMugButton(machine, "BACKPACK 350", [.52, 1.55, -.46], () => buyBackpack(false));
+  createMugButton(machine, "MEGA PACK 1200", [-.52, 1.02, -.46], () => buyBackpack(true));
+  createMugButton(machine, "PISTOL 250", [.52, 1.02, -.46], () => buyWeapon("pistol"));
+  createMugButton(machine, "RPG 900", [-.52, .49, -.46], () => buyWeapon("rpg"));
+  createMugButton(machine, "CONFETTI 500", [.52, .49, -.46], () => buyWeapon("confetti"));
+}
+
+function buildFacility() {
+  const facility = new THREE.Group();
+  facility.position.set(32, 0, 0);
+  facility.name = "Facility";
+  scene.add(facility);
+  buildRoom(facility, [0, 0, 0], [42, 5, 42], { brokenBack: true, wall: material(0x353b39), floor: material(0x252a29) });
+  label(facility, "UNDERGROUND FACILITY", [0, 4.25, 19.5], .6);
+  createMugButton(facility, "RETURN TO LOBBY", [-17, .3, -17], () => enterZone("lobby"));
+  createMugButton(facility, "ENTER LIMINAL WING", [0, 1.2, -20], () => enterZone("liminal"));
+  createMachine(facility, [-17, 0, 13], "FACILITY EXCHANGE");
+  addOreNodes(facility);
+  addHidingSpots(facility);
+  addFacilityMonster(facility, [8, 0, 8], "Mug Stalker");
+  addFacilityMonster(facility, [-11, 0, 9], "Screaming Cat", true);
+  spawnCollectibles(facility);
+  buildLiminalWing();
+}
+
+const oreTable = [
+  ["Coal", 4, 0x252626, 30], ["Copper", 8, 0xb65a30, 24], ["Iron", 14, 0x888d89, 18],
+  ["Silver", 26, 0xcbd1d1, 12], ["Gold", 48, 0xe6b83e, 8], ["Emerald", 80, 0x20bb6d, 5],
+  ["Ruby", 130, 0xd52f42, 3], ["Sapphire", 180, 0x3769e1, 2], ["Diamond", 300, 0x8de2ef, 1],
+  ["Coffee Mug", 1000, 0xf0e3c2, .35]
+];
+
+function addOreNodes(parent) {
+  for (let i = 0; i < 24; i++) {
+    const choice = weightedOre();
+    const size = THREE.MathUtils.randFloat(.62, 1.9);
+    const ore = new THREE.Mesh(new THREE.DodecahedronGeometry(.42 * size, 1), material(choice[2], .45, .12));
+    ore.position.set(THREE.MathUtils.randFloat(-18, 18), .42 * size, THREE.MathUtils.randFloat(-18, 18));
+    ore.name = choice[0] + " ore";
+    ore.userData = { kind: "ore", label: choice[0], value: Math.round(choice[1] * size), hits: 0, maxHits: 3 };
+    parent.add(ore);
+    ores.push(ore);
+    interactables.push(ore);
+  }
+}
+
+function weightedOre() {
+  const total = oreTable.reduce((sum, ore) => sum + ore[3], 0);
+  let roll = Math.random() * total;
+  for (const ore of oreTable) {
+    roll -= ore[3];
+    if (roll <= 0) return ore;
+  }
+  return oreTable[0];
+}
+
+function addHidingSpots(parent) {
+  for (let i = 0; i < 6; i++) {
+    const locker = box(parent,
+      [THREE.MathUtils.randFloat(-16, 16), 1.2, THREE.MathUtils.randFloat(-15, 15)],
+      [1.1, 2.4, 1.1], mat.locker, "Hiding locker");
+    locker.userData.action = () => {
+      rig.position.set(32 + locker.position.x, 0, locker.position.z);
+      showMessage("You squeeze into the locker. Stay quiet.");
+    };
+    interactables.push(locker);
+  }
+}
+
+function addFacilityMonster(parent, position, name, isCat = false) {
+  const root = new THREE.Group();
+  root.position.set(...position);
+  root.name = name;
+  parent.add(root);
+  if (isCat) {
+    const body = new THREE.Mesh(new THREE.SphereGeometry(.65, 16, 12), mat.cat);
+    body.scale.set(1.3, .7, 1.45);
+    body.position.y = .6;
+    root.add(body);
+    for (const x of [-.35, .35]) {
+      const ear = box(root, [x, 1.15, -.5], [.22, .48, .18], material(0x6a2a27), "cat ear");
+      ear.rotation.z = x < 0 ? -.25 : .25;
+    }
+    const eye = material(0xff473a, .3);
+    for (const x of [-.2, .2]) {
+      const e = new THREE.Mesh(new THREE.SphereGeometry(.08, 10, 8), eye);
+      e.position.set(x, .78, -.55);
+      root.add(e);
+    }
+  } else {
+    makeMug(root, [0, 0, 0], 0x33231d, true, 1.25);
+  }
+  root.userData = { kind: "monster", monsterName: name, cat: isCat, health: 3, home: root.position.clone(), speed: isCat ? 2.6 : 1.7, nextScream: 0 };
+  monsters.push(root);
+}
+
+function buildLiminalWing() {
+  const wing = new THREE.Group();
+  wing.name = "Liminal Wing";
+  wing.position.set(32, 0, -21);
+  scene.add(wing);
+  const yellowWall = material(0xb6a95f);
+  const carpet = material(0x67592a);
+  const halls = [
+    [[0, 0, 8], 8, 32], [[8, 0, 20], 8, 24], [[-8, 0, 20], 8, 24],
+    [[0, 0, 32], 24, 8], [[16, 0, 40], 8, 24], [[-16, 0, 40], 8, 24],
+    [[0, 0, 52], 24, 8], [[8, 0, 64], 8, 24], [[-8, 0, 64], 8, 24],
+    [[0, 0, 76], 24, 8]
+  ];
+  halls.forEach(([center, width, depth]) => {
+    const [x, , z] = center;
+    box(wing, [x, -.12, z], [width, .24, depth], carpet, "Carpet", true);
+    box(wing, [x, 3.2, z], [width, .2, depth], material(0xc3b886), "Ceiling", true);
+    box(wing, [x - width / 2, 1.5, z], [.2, 3, depth], yellowWall, "Wallpaper", true);
+    box(wing, [x + width / 2, 1.5, z], [.2, 3, depth], yellowWall, "Wallpaper", true);
+    for (let along = -depth / 2 + 5; along < depth / 2; along += 9) {
+      if (depth > width && Math.random() > .35) {
+        const opening = 2.7;
+        const piece = (width - opening) / 2;
+        box(wing, [x - (piece + opening) / 2, 1.5, z + along], [piece, 3, .18], yellowWall, "Maze wall", true);
+        box(wing, [x + (piece + opening) / 2, 1.5, z + along], [piece, 3, .18], yellowWall, "Maze wall", true);
+      }
+      const bulb = new THREE.PointLight(0xffdf86, 1.2, 9);
+      bulb.position.set(x, 2.95, z + along);
+      wing.add(bulb);
+      bulb.userData.flicker = Math.random() * 5;
+    }
+  });
+
+  for (const [pos, rotation] of [
+    [[0, 0, 44], 0], [[8, 0, 65], Math.PI / 2], [[-8, 0, 22], Math.PI / 2], [[0, 0, 72], 0]
+  ]) {
+    const fakeDoor = box(wing, [pos[0], 1.25, pos[2]], [1.7, 2.5, .1], mat.wood, "False EXIT");
+    fakeDoor.rotation.y = rotation;
+    label(wing, "EXIT", [pos[0], 1.55, pos[2] - .08], .35);
+  }
+  for (let i = 0; i < 4; i++) {
+    const ghost = box(wing, [0, 7 + i * .12, 50 + i * .2], [8, .08, 22], material(0xbdb26c, .9));
+    ghost.material.transparent = true;
+    ghost.material.opacity = .12;
+  }
+  addFacilityMonster(wing, [-5, 0, 30], "Liminal Mug Stalker");
+  addFacilityMonster(wing, [14, 0, 57], "Liminal Screaming Cat", true);
+  createMugButton(wing, "RETURN TO FACILITY", [0, 1.2, 1], () => enterZone("facility"));
+}
+
+function spawnCollectibles(parent) {
+  const positions = [
+    [-16, .6, -14], [-8, .6, -5], [0, .6, 12], [15, .6, 15], [17, .6, -8],
+    [-17, .6, 8], [8, .6, -16], [-3, .6, 3], [12, .6, 2], [-12, .6, -2]
+  ];
+  positions.forEach((position, index) => {
+    const id = "facility-" + index;
+    if (hiddenCollected.has(id)) return;
+    const mug = makeMug(parent, position, 0xf4c357, false, .42);
+    mug.name = "Hidden golden mug";
+    mug.userData.kind = "collectible";
+    mug.userData.id = id;
+    mug.userData.baseY = mug.position.y;
+    interactables.push(mug);
+    collectibles.push(mug);
+  });
+  updateHud();
+}
+

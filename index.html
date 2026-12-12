@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <meta name="theme-color" content="#111414">
+  <title>MUHG — VR Coffee Mug Horror</title>
+  <link rel="stylesheet" href="./style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <main id="intro">
+    <div class="brand">MUHG<span>☕</span></div>
+    <h1>A mug-sized nightmare.</h1>
+    <p>Explore the facility, mine strange ore, and don't follow the EXIT signs.</p>
+    <p class="controls">Quest: enter VR, point a controller, squeeze the trigger to interact.<br>
+      Desktop: WASD to move, mouse to look, click to interact, Y for headlight.</p>
+    <button id="startAudio">Start MUHG</button>
+    <small>Built for Meta Quest Browser · WebXR · Original procedural art</small>
+  </main>
+  <aside id="hud">
+    <strong>MUHG</strong>
+    <span id="zone">LOBBY</span>
+    <span id="wallet">☕ 0</span>
+    <span id="inventory">ORE 0/10</span>
+    <span id="message">Find the facility entrance.</span>
+  </aside>
+  <div id="static"></div>
+  <div id="crosshair">+</div>
+  <script type="module" src="./game.js"></script>
+</body>
+</html>
